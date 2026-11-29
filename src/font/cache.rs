@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::font::{
     Atlas, Font, Metrics,
     atlas::{EXACT_BIT, key},
@@ -34,6 +36,11 @@ pub struct FontCache {
     // an atlas hit the gpu size limit this frame. the frame still draws
     // (missing glyphs as tofu), then the owner calls reset and redraws
     overflowed: bool,
+    // base + combining marks, keyed by the whole cluster. lives in the mask
+    // atlas, so it is cleared together with it
+    clusters: HashMap<Box<str>, u32>,
+    // lookup key for clusters, reused so a cache hit allocates nothing
+    cluster_key: String,
 }
 
 impl FontCache {
@@ -81,6 +88,8 @@ impl FontCache {
             emoji,
             notdef,
             overflowed: false,
+            clusters: HashMap::new(),
+            cluster_key: String::new(),
         })
     }
 
@@ -120,21 +129,62 @@ impl FontCache {
         }
     }
 
+    // a char with combining marks on it. coretext shapes the whole cluster,
+    // so the face's own mark anchors and composed forms (e + U+0301 -> é)
+    // apply. anything that can't go that way draws the base alone
+    pub fn get_cluster(&mut self, base: char, marks: &[char], wide: bool, style: u8) -> Glyph {
+        if marks.is_empty() || boxdraw::contains(base) {
+            return self.get_or_insert(base, wide, style);
+        }
+
+        // two ascii bytes of style and width, then the text itself
+        self.cluster_key.clear();
+        self.cluster_key.push(char::from(b'0' + style));
+        self.cluster_key.push(if wide { 'w' } else { 'n' });
+        self.cluster_key.push(base);
+        self.cluster_key.extend(marks);
+
+        if let Some(&n) = self.clusters.get(self.cluster_key.as_str()) {
+            return Glyph::Mask(n);
+        }
+
+        if self.overflowed {
+            return Glyph::Mask(NOTDEF_CELL);
+        }
+
+        // emoji with marks (keycaps and such) are their own story, they keep
+        // the old behaviour: base only
+        let Some(i) = self.font_for(base, style) else {
+            return self.get_or_insert(base, wide, style);
+        };
+        let font = &self.fonts[style as usize][i];
+
+        if font.is_color() {
+            return self.get_or_insert(base, wide, style);
+        }
+
+        let Ok(bitmap) = font.rasterize_cluster(&self.cluster_key[2..], self.metrics, wide) else {
+            return self.get_or_insert(base, wide, style);
+        };
+
+        let Some(n) = self.atlas.insert_slot(&bitmap, wide) else {
+            self.overflowed = true;
+            return Glyph::Mask(NOTDEF_CELL);
+        };
+
+        self.clusters.insert(self.cluster_key.as_str().into(), n);
+        Glyph::Mask(n)
+    }
+
     // none only when an atlas is full
     fn insert(&mut self, key: u32, ch: char, wide: bool, style: u8, is_box: bool) -> Option<Glyph> {
         if is_box && let Some(b) = boxdraw::rasterize(ch, self.metrics) {
             return self.atlas.insert(key, &b, false).map(Glyph::Mask);
         }
 
-        let index = match self.fonts[style as usize]
-            .iter()
-            .position(|f| f.glyph(ch).is_some())
-        {
-            Some(i) => Some(i),
-            None => self.system_fallback(ch, style),
-        };
-
-        let font = index.map(|i| &self.fonts[style as usize][i]);
+        let font = self
+            .font_for(ch, style)
+            .map(|i| &self.fonts[style as usize][i]);
 
         if let Some(font) = font
             && let Some(glyph) = font.glyph(ch)
@@ -152,6 +202,15 @@ impl FontCache {
 
         self.atlas.alias(key, NOTDEF_CELL);
         Some(Glyph::Mask(NOTDEF_CELL))
+    }
+
+    // index of the first face in the style's list that has ch, asking the
+    // system for one if none of them do
+    fn font_for(&mut self, ch: char, style: u8) -> Option<usize> {
+        self.fonts[style as usize]
+            .iter()
+            .position(|f| f.glyph(ch).is_some())
+            .or_else(|| self.system_fallback(ch, style))
     }
 
     // asks coretext which installed face covers ch and keeps it for next time
@@ -186,6 +245,7 @@ impl FontCache {
     pub fn reset(&mut self) {
         self.atlas.clear();
         self.emoji.clear();
+        self.clusters.clear();
 
         let n = self.atlas.insert_glyph(&self.notdef);
         debug_assert_eq!(n, Some(NOTDEF_CELL));

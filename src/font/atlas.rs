@@ -156,16 +156,22 @@ impl Atlas {
     pub fn insert(&mut self, key: u32, bitmap: &Bitmap, wide: bool) -> Option<u32> {
         debug_assert!(!self.map.contains_key(&key));
 
-        let tagged = if wide {
-            let slot = self.alloc(2)?;
-            self.write(slot, 2, bitmap);
-            slot | WIDE_BIT
-        } else {
-            self.insert_glyph(bitmap)?
-        };
+        let tagged = self.insert_slot(bitmap, wide)?;
 
         self.map.insert(key, tagged);
         Some(tagged)
+    }
+
+    // a slot the char map knows nothing about, for callers that key their
+    // glyphs by something other than a single char
+    pub fn insert_slot(&mut self, bitmap: &Bitmap, wide: bool) -> Option<u32> {
+        if !wide {
+            return self.insert_glyph(bitmap);
+        }
+
+        let slot = self.alloc(2)?;
+        self.write(slot, 2, bitmap);
+        Some(slot | WIDE_BIT)
     }
 
     // for an atlas whose slot is already two cells wide: one slot per glyph,

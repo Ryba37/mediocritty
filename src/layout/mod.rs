@@ -290,31 +290,20 @@ impl Layout {
                 continue;
             }
 
-            if cell.c != ' ' {
+            // a space still matters when marks sit on it
+            if cell.c != ' ' || !marks.is_empty() {
                 push_glyph(
                     &mut self.glyphs,
                     &mut self.emoji,
                     cache,
                     cell.c,
+                    marks,
                     wide,
                     style,
                     [col, row],
                     fg,
                     bg,
                 );
-            }
-
-            // combining marks: no shaping, each one is drawn over the base
-            // cell. good enough for accents, which is what shows up in practice
-            for &mark in marks {
-                if let Glyph::Mask(n) = cache.get_or_insert(mark, wide, style) {
-                    self.glyphs.push(GlyphInstance {
-                        color: fg,
-                        offset: [col, row],
-                        cell: n,
-                        gamma_mix: gamma_mix(fg, bg),
-                    });
-                }
             }
         }
 
@@ -402,6 +391,7 @@ impl Layout {
                     &mut self.emoji,
                     cache,
                     ch,
+                    &[],
                     false,
                     style,
                     offset,
@@ -532,6 +522,7 @@ fn push_glyph(
     emoji: &mut Vec<EmojiInstance>,
     cache: &mut FontCache,
     ch: char,
+    marks: &[char],
     wide: bool,
     style: u8,
     offset: [f32; 2],
@@ -540,7 +531,7 @@ fn push_glyph(
 ) {
     // emoji carry their own color, so fg and the gamma curve are dropped and
     // the instance is a third of the size
-    match cache.get_or_insert(ch, wide, style) {
+    match cache.get_cluster(ch, marks, wide, style) {
         Glyph::Mask(n) => glyphs.push(GlyphInstance {
             color: fg,
             offset,

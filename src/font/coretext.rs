@@ -1,12 +1,16 @@
 use std::ptr::NonNull;
 
-use objc2_core_foundation::{CFRange, CFRetained, CFString, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{
+    CFAttributedString, CFBoolean, CFDictionary, CFRange, CFRetained, CFString, CFType, CGPoint,
+    CGRect, CGSize,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData, CGColorSpace,
     CGContext, CGGlyph, CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality,
 };
 use objc2_core_text::{
-    CTFont, CTFontDescriptor, CTFontOrientation, CTFontSymbolicTraits, CTFontUIFontType,
+    CTFont, CTFontDescriptor, CTFontOrientation, CTFontSymbolicTraits, CTFontUIFontType, CTLine,
+    kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
 };
 
 use crate::font::{Bitmap, GlyphId, Metrics};
@@ -51,7 +55,93 @@ impl Font {
     ) -> Result<Bitmap, String> {
         let width = target.cell_width as usize * if wide { 2 } else { 1 };
         let height = target.cell_height as usize;
+        let ctx = Self::mask_context(width, height)?;
 
+        // rounded, because a fractional baseline blurs every single glyph in
+        // the atlas vertically
+        let descent = (target.cell_height as f64 - target.ascent as f64).round();
+        let glyphs = [glyph];
+
+        // advance lies for a lot of glyphs (nerd font icons with negative left
+        // bearing, ambiguous width symbols), so fit by the real ink box instead
+        let ink = Self::ink_bounds(&self.inner, glyph);
+        let (scale, origin) = fit(ink, width as f64, height as f64, descent);
+
+        if scale < 1.0 {
+            CGContext::scale_ctm(Some(&ctx), scale, scale);
+        }
+
+        let positions = [origin];
+
+        unsafe {
+            self.inner.draw_glyphs(
+                NonNull::from(&glyphs).cast(),
+                NonNull::from(&positions).cast(),
+                1,
+                &ctx,
+            );
+        }
+
+        Self::mask_bitmap(&ctx, width, height)
+    }
+
+    // a base char and its combining marks, shaped as one line so the face
+    // places the marks by its own anchors. unlike fit() nothing is scaled and
+    // the baseline never moves: a mark that pokes out of the cell is clipped,
+    // the letter under it stays where every other letter is
+    pub fn rasterize_cluster(
+        &self,
+        text: &str,
+        target: Metrics,
+        wide: bool,
+    ) -> Result<Bitmap, String> {
+        let width = target.cell_width as usize * if wide { 2 } else { 1 };
+        let height = target.cell_height as usize;
+        let ctx = Self::mask_context(width, height)?;
+
+        let line = self.line(text)?;
+        let descent = (target.cell_height as f64 - target.ascent as f64).round();
+
+        // text position is still 0,0 here, so the box is relative to the pen.
+        // an empty or broken line reports CGRectNull, with infinite origin
+        let ink = unsafe { line.image_bounds(Some(&ctx)) };
+        let x = if ink.size.width > 0.0 && ink.origin.x.is_finite() {
+            let (lo, hi) = pen_range(ink.origin.x, width as f64 - ink.size.width);
+            0.0_f64.clamp(lo, hi)
+        } else {
+            0.0
+        };
+
+        CGContext::set_text_position(Some(&ctx), x, descent);
+        unsafe { line.draw(&ctx) };
+
+        Self::mask_bitmap(&ctx, width, height)
+    }
+
+    // the text in this face. coretext falls back on its own for marks the
+    // face lacks. the color comes from the context's fill, without that
+    // attribute a line draws black, which in a coverage mask is nothing
+    fn line(&self, text: &str) -> Result<CFRetained<CTLine>, String> {
+        let string = CFString::from_str(text);
+
+        let keys: [&CFString; 2] = unsafe {
+            [
+                kCTFontAttributeName,
+                kCTForegroundColorFromContextAttributeName,
+            ]
+        };
+        let values: [&CFType; 2] = [&self.inner, CFBoolean::new(true)];
+        let attrs = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
+
+        let attributed =
+            unsafe { CFAttributedString::new(None, Some(&string), Some(attrs.as_opaque())) }
+                .ok_or_else(|| "no attributed string".to_string())?;
+
+        Ok(unsafe { CTLine::with_attributed_string(&attributed) })
+    }
+
+    // an 8-bit coverage canvas, white ink on nothing
+    fn mask_context(width: usize, height: usize) -> Result<CFRetained<CGContext>, String> {
         let space =
             CGColorSpace::new_device_gray().ok_or_else(|| "no gray color space".to_string())?;
 
@@ -85,40 +175,19 @@ impl Font {
         CGContext::set_allows_font_subpixel_quantization(Some(&ctx), false);
         CGContext::set_should_subpixel_quantize_fonts(Some(&ctx), false);
 
-        // rounded, because a fractional baseline blurs every single glyph in
-        // the atlas vertically
-        let descent = (target.cell_height as f64 - target.ascent as f64).round();
-        let glyphs = [glyph];
-
         CGContext::set_gray_fill_color(Some(&ctx), 1.0, 1.0);
 
-        // advance lies for a lot of glyphs (nerd font icons with negative left
-        // bearing, ambiguous width symbols), so fit by the real ink box instead
-        let ink = Self::ink_bounds(&self.inner, glyph);
-        let (scale, origin) = fit(ink, width as f64, height as f64, descent);
+        Ok(ctx)
+    }
 
-        if scale < 1.0 {
-            CGContext::scale_ctm(Some(&ctx), scale, scale);
-        }
-
-        let positions = [origin];
-
-        unsafe {
-            self.inner.draw_glyphs(
-                NonNull::from(&glyphs).cast(),
-                NonNull::from(&positions).cast(),
-                1,
-                &ctx,
-            );
-        }
-
-        let ptr = CGBitmapContextGetData(Some(&ctx)) as *const u8;
+    fn mask_bitmap(ctx: &CGContext, width: usize, height: usize) -> Result<Bitmap, String> {
+        let ptr = CGBitmapContextGetData(Some(ctx)) as *const u8;
 
         if ptr.is_null() {
             return Err("no bitmap data".to_string());
         }
 
-        let stride = CGBitmapContextGetBytesPerRow(Some(&ctx));
+        let stride = CGBitmapContextGetBytesPerRow(Some(ctx));
 
         if stride < width {
             return Err("bitmap stride smaller than width".to_string());
