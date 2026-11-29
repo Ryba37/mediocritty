@@ -215,6 +215,9 @@ impl Layout {
         let hollow_cursor = block_cursor && !focused;
         let solid_cursor = block_cursor && !hollow_cursor;
 
+        // a cursor on a wide char covers both of its columns
+        let mut cursor_width = 1.0;
+
         for cell in &self.cells {
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let col = cell.col as f32;
@@ -245,6 +248,10 @@ impl Layout {
             }
 
             let width = if wide { 2.0 } else { 1.0 };
+
+            if cell.at_cursor {
+                cursor_width = width;
+            }
 
             let underline_flags = cell.flags & Flags::ALL_UNDERLINES;
             if !hidden && !underline_flags.is_empty() {
@@ -313,7 +320,13 @@ impl Layout {
             } else {
                 self.cursor_shape
             };
-            self.push_cursor(shape, self.cursor_point, cursor_color);
+            self.push_cursor(
+                shape,
+                self.cursor_point,
+                cursor_color,
+                cursor_width,
+                &metrics,
+            );
         }
 
         self.frame()
@@ -402,43 +415,58 @@ impl Layout {
         }
     }
 
-    fn push_cursor(&mut self, shape: CursorShape, point: Point, color: [f32; 4]) {
-        if shape == CursorShape::HollowBlock {
-            self.push_hollow_cursor(point, color);
-            return;
-        }
+    fn push_cursor(
+        &mut self,
+        shape: CursorShape,
+        point: Point,
+        color: [f32; 4],
+        width: f32,
+        metrics: &Metrics,
+    ) {
+        let col = point.column.0 as f32;
+        let row = point.line.0 as f32;
+        let cell_w = metrics.cell_width as f32;
+        let cell_h = metrics.cell_height as f32;
 
-        let size = match shape {
-            CursorShape::Block => return,
-            CursorShape::Underline => [1.0, 0.15],
-            CursorShape::Beam => [0.15, 1.0],
-            CursorShape::Hidden => return,
-            CursorShape::HollowBlock => unreachable!(),
-        };
-
-        let y_offset = if shape == CursorShape::Underline {
-            0.85
-        } else {
-            0.0
+        let (offset, size) = match shape {
+            CursorShape::Block | CursorShape::Hidden => return,
+            CursorShape::HollowBlock => {
+                let t = cursor_px(self.theme.hollow_cursor_thickness, metrics);
+                self.push_hollow_cursor(col, row, width, t / cell_w, t / cell_h, color);
+                return;
+            }
+            CursorShape::Beam => {
+                let t = cursor_px(CURSOR_BAR, metrics);
+                ([col, row], [t / cell_w, 1.0])
+            }
+            CursorShape::Underline => {
+                let t = cursor_px(CURSOR_BAR, metrics) / cell_h;
+                ([col, row + 1.0 - t], [width, t])
+            }
         };
 
         self.bg.push(BgRect {
             color,
-            offset: [point.column.0 as f32, point.line.0 as f32 + y_offset],
+            offset,
             size,
         });
     }
 
-    fn push_hollow_cursor(&mut self, point: Point, color: [f32; 4]) {
-        let col = point.column.0 as f32;
-        let row = point.line.0 as f32;
-        let t = self.theme.hollow_cursor_thickness;
-
+    // tx and ty are the same pixel count, in cell units of each axis
+    fn push_hollow_cursor(
+        &mut self,
+        col: f32,
+        row: f32,
+        width: f32,
+        tx: f32,
+        ty: f32,
+        color: [f32; 4],
+    ) {
         let edges = [
-            ([col, row], [1.0, t]),
-            ([col, row + 1.0 - t], [1.0, t]),
-            ([col, row], [t, 1.0]),
-            ([col + 1.0 - t, row], [t, 1.0]),
+            ([col, row], [width, ty]),
+            ([col, row + 1.0 - ty], [width, ty]),
+            ([col, row], [tx, 1.0]),
+            ([col + width - tx, row], [tx, 1.0]),
         ];
 
         for (offset, size) in edges {
@@ -578,6 +606,19 @@ fn push_strikeout(
         style: UNDERLINE_STYLE_STRAIGHT,
         pad: [0; 3],
     });
+}
+
+// beam width and underline height, as a share of the cell width
+const CURSOR_BAR: f32 = 0.15;
+
+// cursor strokes in whole pixels, all measured off the cell width: the beam
+// and the underline come out equally thick, and so do all four edges of the
+// hollow box. never thicker than half a cell, or the box closes up
+fn cursor_px(fraction: f32, metrics: &Metrics) -> f32 {
+    let limit = (metrics.cell_width.min(metrics.cell_height) / 2).max(1) as f32;
+    (metrics.cell_width as f32 * fraction)
+        .round()
+        .clamp(1.0, limit)
 }
 
 fn push_underline(
