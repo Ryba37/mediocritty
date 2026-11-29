@@ -67,8 +67,10 @@ impl FontCache {
         }
 
         // rasterize_glyph derives the baseline as cell_height - ascent, so a
-        // taller face must not leave ascent poking out the top
-        metrics.ascent = metrics.ascent.min(metrics.cell_height as f32);
+        // taller face must not leave ascent poking out the top. whole pixels:
+        // glyphs, underlines and the undercurl band all hang off this one
+        // number, and a fractional one puts them half a pixel apart
+        metrics.ascent = metrics.ascent.min(metrics.cell_height as f32).round();
 
         let notdef = primary.rasterize_glyph(TOFU, metrics, false)?;
 

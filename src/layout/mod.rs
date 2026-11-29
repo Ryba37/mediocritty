@@ -595,9 +595,7 @@ fn push_strikeout(
 ) {
     let cell_h = metrics.cell_height as f32;
     let ut = metrics.underline_thickness;
-    let y_top = (metrics.ascent - metrics.strikeout_position - ut / 2.0)
-        .min(cell_h - ut)
-        .max(0.0);
+    let y_top = line_top(metrics.ascent - metrics.strikeout_position, ut, cell_h);
 
     underlines.push(UnderlineInstance {
         color,
@@ -621,6 +619,13 @@ fn cursor_px(fraction: f32, metrics: &Metrics) -> f32 {
         .clamp(1.0, limit)
 }
 
+// top row of a horizontal line of thickness t centered on y, in whole pixels
+// and inside the cell. with an integer thickness and an integer top the line
+// covers exactly t rows, never t+1 half-lit ones
+fn line_top(y: f32, t: f32, cell_h: f32) -> f32 {
+    (y - t / 2.0).round().clamp(0.0, (cell_h - t).max(0.0))
+}
+
 fn push_underline(
     underlines: &mut Vec<UnderlineInstance>,
     flags: Flags,
@@ -633,7 +638,7 @@ fn push_underline(
     let cell_h = metrics.cell_height as f32;
     let descent = cell_h - metrics.ascent;
     let ut = metrics.underline_thickness;
-    let straight_y = metrics.ascent + metrics.underline_position - ut / 2.0;
+    let straight_y = line_top(metrics.ascent + metrics.underline_position, ut, cell_h);
 
     let mut push = |y_top: f32, height: f32, style: u32| {
         let y_top = y_top.min(cell_h - height).max(0.0);
@@ -649,12 +654,12 @@ fn push_underline(
 
     if flags.contains(Flags::DOUBLE_UNDERLINE) {
         push(
-            metrics.ascent + 0.25 * descent - ut / 2.0,
+            line_top(metrics.ascent + 0.25 * descent, ut, cell_h),
             ut,
             UNDERLINE_STYLE_STRAIGHT,
         );
         push(
-            metrics.ascent + 0.75 * descent - ut / 2.0,
+            line_top(metrics.ascent + 0.75 * descent, ut, cell_h),
             ut,
             UNDERLINE_STYLE_STRAIGHT,
         );

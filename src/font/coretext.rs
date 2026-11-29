@@ -355,7 +355,9 @@ impl Font {
         // baseline (y-up); we render y-down, so flip it into "pixels below
         // the baseline" and floor thickness at 1px so it never disappears
         let underline_position = (unsafe { -inner.underline_position() } as f32).max(1.0);
-        let underline_thickness = (unsafe { inner.underline_thickness() } as f32).max(1.0);
+        let underline_thickness = (unsafe { inner.underline_thickness() } as f32)
+            .round()
+            .max(1.0);
 
         // coretext has no strikeout metric. half the x-height runs the line
         // through the middle of lowercase letters; a face that reports no
