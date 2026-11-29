@@ -288,12 +288,23 @@ impl Font {
         let underline_position = (unsafe { -inner.underline_position() } as f32).max(1.0);
         let underline_thickness = (unsafe { inner.underline_thickness() } as f32).max(1.0);
 
+        // coretext has no strikeout metric. half the x-height runs the line
+        // through the middle of lowercase letters; a face that reports no
+        // x-height gets a third of the ascent instead
+        let x_height = unsafe { inner.x_height() } as f32;
+        let strikeout_position = if x_height > 0.0 {
+            x_height * 0.5
+        } else {
+            ascent as f32 / 3.0
+        };
+
         Ok(Metrics {
             cell_width,
             cell_height,
             ascent: ascent as f32,
             underline_position,
             underline_thickness,
+            strikeout_position,
         })
     }
 

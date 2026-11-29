@@ -224,6 +224,8 @@ impl Layout {
             let dim = cell.flags.contains(Flags::DIM);
             let italic = cell.flags.contains(Flags::ITALIC);
 
+            let hidden = cell.flags.contains(Flags::HIDDEN);
+
             let bright = bold && theme.bold_is_bright;
 
             let (mut fg, mut bg) = (
@@ -245,7 +247,7 @@ impl Layout {
             let width = if wide { 2.0 } else { 1.0 };
 
             let underline_flags = cell.flags & Flags::ALL_UNDERLINES;
-            if !underline_flags.is_empty() {
+            if !hidden && !underline_flags.is_empty() {
                 let underline_color = cell
                     .underline
                     .map(|c| resolve(c, colors, theme, false, false))
@@ -260,6 +262,10 @@ impl Layout {
                     width,
                     &metrics,
                 );
+            }
+
+            if hidden && cell.flags.contains(Flags::STRIKEOUT) {
+                push_strikeout(&mut self.underlines, fg, col, row, width, &metrics);
             }
 
             if bg != window_bg {
@@ -279,6 +285,10 @@ impl Layout {
 
             let marks =
                 &self.zerowidth[cell.zw_start as usize..(cell.zw_start + cell.zw_len) as usize];
+
+            if hidden {
+                continue;
+            }
 
             if cell.c != ' ' {
                 push_glyph(
@@ -554,6 +564,29 @@ fn visible_mark(c: char) -> bool {
         | '\u{fe00}'..='\u{fe0f}'
         | '\u{e0100}'..='\u{e01ef}'
     )
+}
+
+fn push_strikeout(
+    underlines: &mut Vec<UnderlineInstance>,
+    color: [f32; 4],
+    col: f32,
+    row: f32,
+    width: f32,
+    metrics: &Metrics,
+) {
+    let cell_h = metrics.cell_height as f32;
+    let ut = metrics.underline_thickness;
+    let y_top = (metrics.ascent - metrics.strikeout_position - ut / 2.0)
+        .min(cell_h - ut)
+        .max(0.0);
+
+    underlines.push(UnderlineInstance {
+        color,
+        offset: [col, row + y_top / cell_h],
+        size: [width, ut / cell_h],
+        style: UNDERLINE_STYLE_STRAIGHT,
+        pad: [0; 3],
+    });
 }
 
 fn push_underline(

@@ -21,6 +21,8 @@ pub struct Metrics {
     // its thickness - both in pixels, both positive, both measured downward
     pub underline_position: f32,
     pub underline_thickness: f32,
+    // distance from the base line up to center of strikeout line
+    pub strikeout_position: f32,
 }
 
 pub struct Bitmap {
