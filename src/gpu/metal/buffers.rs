@@ -40,11 +40,12 @@ pub struct Uniforms {
     pub emoji_atlas: [f32; 2],
     pub emoji_cols: u32,
     pub emoji_pad: u32,
-    // font-wide constants the underline fragment shader needs for its
-    // dotted/undercurl patterns - everything else about an underline's
-    // placement is baked into its instance by the layout stage
+    // the line thickness the undercurl stroke uses. everything else about an
+    // underline (position, band height, dot size) is baked into its instance
+    // by the layout stage
     pub underline_thickness: f32,
-    pub undercurl_amplitude: f32,
+    // keeps the size a multiple of 8, matching the float2-aligned MSL struct
+    pub underline_pad: u32,
 }
 
 struct InstanceBuffer {
@@ -229,9 +230,7 @@ impl Buffers {
 
     pub fn set_metrics(&mut self, metrics: Metrics) {
         self.uniforms.cell = [metrics.cell_width as f32, metrics.cell_height as f32];
-        self.uniforms.underline_thickness = metrics.underline_thickness;
-        self.uniforms.undercurl_amplitude = 0.5 * (metrics.cell_height as f32 - metrics.ascent);
-    }
+        self.uniforms.underline_thickness = metrics.underline_thickness;    }
 }
 
 fn make_buffer<T>(device: &Device, data: &[T]) -> Result<Buffer, String> {

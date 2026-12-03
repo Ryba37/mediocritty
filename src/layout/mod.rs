@@ -271,7 +271,7 @@ impl Layout {
                 );
             }
 
-            if hidden && cell.flags.contains(Flags::STRIKEOUT) {
+            if !hidden && cell.flags.contains(Flags::STRIKEOUT) {
                 push_strikeout(&mut self.underlines, fg, col, row, width, &metrics);
             }
 
@@ -637,8 +637,10 @@ fn push_underline(
 ) {
     let cell_h = metrics.cell_height as f32;
     let descent = cell_h - metrics.ascent;
-    let ut = metrics.underline_thickness;
-    let straight_y = line_top(metrics.ascent + metrics.underline_position, ut, cell_h);
+    let ut = metrics.underline_thickness.min(cell_h);
+    // every style sits on the bottom row of the cell, below the descenders
+    // as far as the cell allows, so lines cross g/j/p/q/y as little as they can
+    let bottom = cell_h - ut;
 
     let mut push = |y_top: f32, height: f32, style: u32| {
         let y_top = y_top.min(cell_h - height).max(0.0);
@@ -653,25 +655,28 @@ fn push_underline(
     };
 
     if flags.contains(Flags::DOUBLE_UNDERLINE) {
-        push(
-            line_top(metrics.ascent + 0.25 * descent, ut, cell_h),
-            ut,
-            UNDERLINE_STYLE_STRAIGHT,
-        );
-        push(
-            line_top(metrics.ascent + 0.75 * descent, ut, cell_h),
-            ut,
-            UNDERLINE_STYLE_STRAIGHT,
-        );
+        // lower line on the bottom row, upper one a thickness above it, so
+        // the gap always equals the line and the two never merge
+        push(bottom, ut, UNDERLINE_STYLE_STRAIGHT);
+        push(bottom - 2.0 * ut, ut, UNDERLINE_STYLE_STRAIGHT);
     } else if flags.contains(Flags::UNDERCURL) {
-        push(metrics.ascent, descent, UNDERLINE_STYLE_UNDERCURL);
+        let band = undercurl_band(ut, descent);
+        push(cell_h - band, band, UNDERLINE_STYLE_UNDERCURL);
     } else if flags.contains(Flags::DOTTED_UNDERLINE) {
-        push(metrics.ascent, descent, UNDERLINE_STYLE_DOTTED);
+        // dot diameter is the band height, see dotted_alpha
+        push(bottom, ut, UNDERLINE_STYLE_DOTTED);
     } else if flags.contains(Flags::DASHED_UNDERLINE) {
-        push(straight_y, ut, UNDERLINE_STYLE_DASHED);
+        push(bottom, ut, UNDERLINE_STYLE_DASHED);
     } else if flags.contains(Flags::UNDERLINE) {
-        push(straight_y, ut, UNDERLINE_STYLE_STRAIGHT);
+        push(bottom, ut, UNDERLINE_STYLE_STRAIGHT);
     }
+}
+
+// height of the strip the undercurl swings in: three line thicknesses, at
+// least two pixels of swing on top of the stroke, and never taller than the
+// descent. the shader takes its amplitude from this height
+fn undercurl_band(ut: f32, descent: f32) -> f32 {
+    (ut * 3.0).max(ut + 2.0).min(descent.max(ut)).round()
 }
 
 fn to_linear(rgb: [u8; 3]) -> [f32; 4] {

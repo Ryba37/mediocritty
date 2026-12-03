@@ -14,9 +14,10 @@ inline float3 out_rgb(float3 c) { return c; }
 struct VsOut {
     float4 position [[position]];
     float4 color;
-    // pixel x within a single cell, wrapped so the pattern repeats even
-    // across a wide-char rect that spans two columns
-    float cell_x;
+    // pixel x from the rect's left edge, not wrapped: a wrap here would only
+    // happen at the corners, every corner of a whole-cell rect wraps to 0,
+    // and the interpolated value is 0 across the whole quad
+    float rect_x;
     // pixel y within this instance's own rect, 0 at the rect's top
     float local_y;
     float rect_height [[flat]];
@@ -35,7 +36,7 @@ struct Uniforms {
     uint emoji_cols;
     uint emoji_pad;
     float underline_thickness;
-    float undercurl_amplitude;
+    uint underline_pad;
 };
 
 struct UnderlineInstance {
@@ -70,41 +71,54 @@ vertex VsOut vs_underline(uint vid [[vertex_id]],
     out.position = float4(ndc.x, -ndc.y, 0.0, 1.0);
     out.color = float4(out_rgb(inst.color.rgb), inst.color.a);
     out.style = inst.style;
-    out.cell_x = fmod(local.x * inst.size.x * u.cell.x, u.cell.x);
+    out.rect_x = local.x * inst.size.x * u.cell.x;
     out.local_y = local.y * inst.size.y * u.cell.y;
     out.rect_height = inst.size.y * u.cell.y;
     return out;
 }
 
-// a squiggle: the wave's vertical center swings across the band once per
-// cell, clamped so it never rides outside the band it was given
-float undercurl_alpha(VsOut in, constant Uniforms& u) {
-    float half_band = min(max(u.undercurl_amplitude, 1.0), in.rect_height * 0.5 - 0.5);
-    float center = in.rect_height * 0.5
-        + half_band * cos(in.cell_x / u.cell.x * 2.0 * PI);
-
-    float dist = abs(in.local_y - center) - u.underline_thickness * 0.5;
-    return clamp(1.0 - dist, 0.0, 1.0);
+// pixel x within its own cell, so the pattern repeats per column even across
+// a wide-char rect. wrapped per fragment, where the value is a real position
+inline float cell_x(VsOut in, constant Uniforms& u) {
+    return fmod(in.rect_x, u.cell.x);
 }
 
-// round dots spaced along a single row inside the band, anti-aliased by
-// distance to the dot center so they stay round at any thickness
-float dotted_alpha(VsOut in, constant Uniforms& u) {
-    float radius = max(u.underline_thickness * 0.5, 0.6);
-    float period = max(radius * 4.0, 2.0);
-    float dot_y = min(u.underline_thickness, in.rect_height - radius);
+// a squiggle: one full wave per cell, so it joins up across columns. the
+// swing is whatever room the band leaves around the stroke. the distance to
+// the curve is measured along its normal, not straight down, otherwise the
+// steep parts of the wave come out thinner than the crests
+float undercurl_alpha(VsOut in, constant Uniforms& u) {
+    float t = u.underline_thickness;
+    float amp = max(in.rect_height - t, 0.0) * 0.5;
+    float k = 2.0 * PI / u.cell.x;
+    float x = cell_x(in, u);
 
-    float x = fmod(in.cell_x, period) - period * 0.5;
-    float d = length(float2(x, in.local_y - dot_y));
+    float center = in.rect_height * 0.5 + amp * cos(x * k);
+    float slope = -amp * k * sin(x * k);
+
+    float dist = abs(in.local_y - center) / sqrt(1.0 + slope * slope) - t * 0.5;
+    return clamp(0.5 - dist, 0.0, 1.0);
+}
+
+// round dots as wide as the band is tall. a whole number of them per cell,
+// so the spacing stays even across column boundaries
+float dotted_alpha(VsOut in, constant Uniforms& u) {
+    float radius = max(in.rect_height * 0.5, 0.5);
+    float n = max(floor(u.cell.x / (radius * 4.0) + 0.5), 1.0);
+    float period = u.cell.x / n;
+
+    float x = fmod(cell_x(in, u), period) - period * 0.5;
+    float d = length(float2(x, in.local_y - in.rect_height * 0.5));
     return clamp(radius + 0.5 - d, 0.0, 1.0);
 }
 
-// a solid line with a gap in the middle of the cell, so adjacent cells'
-// dashes line up into one continuous dashed run
+// a dash on each edge of the cell, gap in the middle. both halves are the
+// same width, so neighbouring cells join into evenly sized dashes
 float dashed_alpha(VsOut in, constant Uniforms& u) {
-    float half_dash = floor(u.cell.x / 4.0 + 0.5);
-    bool in_gap = in.cell_x > half_dash - 1.0 && in.cell_x < u.cell.x - half_dash;
-    return in_gap ? 0.0 : 1.0;
+    float half_dash = max(floor(u.cell.x / 4.0 + 0.5), 1.0);
+    float x = cell_x(in, u);
+    bool in_dash = x < half_dash || x >= u.cell.x - half_dash;
+    return in_dash ? 1.0 : 0.0;
 }
 
 fragment float4 fs_underline(VsOut in [[stage_in]], constant Uniforms& u [[buffer(3)]]) {

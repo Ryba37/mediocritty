@@ -95,9 +95,7 @@ impl MetalCtx {
             emoji_cols: emoji.cols(),
             emoji_pad: 0,
             underline_thickness: metrics.underline_thickness,
-            // half the descent, same as alacritty: the curl swings through
-            // the whole descent band without spilling past it
-            undercurl_amplitude: 0.5 * (metrics.cell_height as f32 - metrics.ascent),
+            underline_pad: 0,
         };
 
         let buffers = Buffers::new(context.device(), uniforms)?;

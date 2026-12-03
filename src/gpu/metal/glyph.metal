@@ -31,7 +31,7 @@ struct Uniforms {
     uint emoji_cols;
     uint emoji_pad;
     float underline_thickness;
-    float undercurl_amplitude;
+    uint underline_pad;
 };
 
 struct GlyphInstance {

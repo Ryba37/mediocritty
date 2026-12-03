@@ -17,9 +17,8 @@ pub struct Metrics {
     pub cell_width: u32,
     pub cell_height: u32,
     pub ascent: f32,
-    // distance from the baseline down to where a plain underline sits, and
-    // its thickness - both in pixels, both positive, both measured downward
-    pub underline_position: f32,
+    // whole pixels. every underline style hangs off the bottom of the cell,
+    // so the font's own underline position isn't needed
     pub underline_thickness: f32,
     // distance from the base line up to center of strikeout line
     pub strikeout_position: f32,
